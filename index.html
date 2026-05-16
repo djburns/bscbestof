@@ -1,0 +1,325 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Musical This or That</title>
+    <style>
+        :root {
+            --bg-color: #121212;
+            --surface-color: #1e1e1e;
+            --primary-color: #bb86fc;
+            --text-main: #ffffff;
+            --text-muted: #a0a0a0;
+        }
+
+        body {
+            margin: 0;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: var(--bg-color);
+            color: var(--text-main);
+            height: 100vh;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden; /* Prevents bouncing on mobile */
+            touch-action: manipulation; /* Prevents double-tap zoom */
+        }
+
+        /* Navigation */
+        header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 15px 20px;
+            background-color: var(--bg-color);
+            z-index: 10;
+        }
+
+        h1 { margin: 0; font-size: 1.2rem; }
+
+        button.nav-btn {
+            background-color: transparent;
+            color: var(--primary-color);
+            border: 1px solid var(--primary-color);
+            padding: 8px 16px;
+            border-radius: 20px;
+            cursor: pointer;
+            font-weight: bold;
+        }
+
+        /* Arena (Mobile Split Screen) */
+        #arena {
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            position: relative;
+        }
+
+        .choice-btn {
+            flex: 1;
+            background-color: var(--surface-color);
+            border: none;
+            color: var(--text-main);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+            cursor: pointer;
+            transition: background-color 0.1s;
+        }
+
+        .choice-btn:active {
+            background-color: #2c2c2c;
+        }
+
+        .choice-btn:first-child {
+            border-bottom: 2px solid var(--bg-color);
+        }
+
+        .song-title {
+            font-size: 1.8rem;
+            font-weight: bold;
+            margin-bottom: 10px;
+            text-align: center;
+        }
+
+        .song-musical {
+            font-size: 1rem;
+            color: var(--text-muted);
+            font-style: italic;
+            text-align: center;
+        }
+
+        .vs-badge {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background-color: var(--primary-color);
+            color: #000;
+            width: 40px;
+            height: 40px;
+            border-radius: 50%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-weight: bold;
+            font-size: 0.9rem;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.5);
+            pointer-events: none;
+        }
+
+        /* Rankings View */
+        #rankings {
+            display: none;
+            flex: 1;
+            overflow-y: auto;
+            padding: 20px;
+            background-color: var(--bg-color);
+        }
+
+        .rank-item {
+            display: flex;
+            align-items: center;
+            padding: 15px;
+            background-color: var(--surface-color);
+            margin-bottom: 10px;
+            border-radius: 8px;
+        }
+
+        .rank-number {
+            font-size: 1.5rem;
+            font-weight: bold;
+            color: var(--primary-color);
+            width: 40px;
+        }
+
+        .rank-details {
+            flex: 1;
+        }
+
+        .rank-title { font-weight: bold; font-size: 1.1rem; }
+        .rank-musical { font-size: 0.85rem; color: var(--text-muted); }
+        .rank-score { font-family: monospace; font-size: 1.1rem; }
+
+        /* Loading Overlay */
+        #loading {
+            position: absolute;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(18, 18, 18, 0.9);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            font-size: 1.5rem;
+            z-index: 100;
+        }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+
+    <header>
+        <h1>This or That</h1>
+        <button class="nav-btn" onclick="toggleView()">View Rankings</button>
+    </header>
+
+    <div id="loading">Loading Database...</div>
+
+    <div id="arena">
+        <button class="choice-btn" id="btn-top" onclick="castVote('top')">
+            <div class="song-title" id="title-top">Title A</div>
+            <div class="song-musical" id="musical-top">Musical A</div>
+        </button>
+        
+        <div class="vs-badge">VS</div>
+
+        <button class="choice-btn" id="btn-bottom" onclick="castVote('bottom')">
+            <div class="song-title" id="title-bottom">Title B</div>
+            <div class="song-musical" id="musical-bottom">Musical B</div>
+        </button>
+    </div>
+
+    <div id="rankings">
+        <div id="rankings-list"></div>
+    </div>
+
+    <script>
+        // --- 1. INITIALIZE SUPABASE ---
+        const SUPABASE_URL = 'https://psnmqlcrsssiopcmgnbq.supabase.co';
+        const SUPABASE_ANON_KEY = 'sb_publishable_gUPWSJDIjqyjjB_FPYvJHA_BaaAaacE';
+
+	const client = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+        // --- 2. STATE MANAGEMENT ---
+        let allSongs = [];
+        let currentPair = { top: null, bottom: null };
+
+        // --- 3. FETCH AND MATCHMAKING ---
+        async function fetchSongs() {
+            document.getElementById('loading').style.display = 'flex';
+            
+            const { data, error } = await client.from('songs').select('*');
+            
+            if (error) {
+                alert("Error fetching songs. Check your API keys.");
+                console.error(error);
+                return;
+            }
+
+            allSongs = data;
+            generateMatchup();
+            document.getElementById('loading').style.display = 'none';
+        }
+
+        function generateMatchup() {
+            if (allSongs.length < 2) return;
+
+            // Swiss System Step 1: Find the song with the least amount of matches
+            let songA = allSongs.reduce((prev, curr) => (prev.matches < curr.matches) ? prev : curr);
+
+            // Swiss System Step 2: Find the song with the closest rating to Song A
+            let songB = null;
+            let smallestDifference = Infinity;
+
+            for (let song of allSongs) {
+                if (song.id === songA.id) continue; // Don't match against itself
+                
+                let ratingDiff = Math.abs(song.rating - songA.rating);
+                if (ratingDiff < smallestDifference) {
+                    smallestDifference = ratingDiff;
+                    songB = song;
+                }
+            }
+
+            // Randomize who is on top and bottom so it's not predictable
+            if (Math.random() > 0.5) {
+                currentPair = { top: songA, bottom: songB };
+            } else {
+                currentPair = { top: songB, bottom: songA };
+            }
+
+            renderArena();
+        }
+
+        function renderArena() {
+            document.getElementById('title-top').innerText = currentPair.top.title;
+            document.getElementById('musical-top').innerText = currentPair.top.musical;
+            
+            document.getElementById('title-bottom').innerText = currentPair.bottom.title;
+            document.getElementById('musical-bottom').innerText = currentPair.bottom.musical;
+        }
+
+        // --- 4. VOTING LOGIC ---
+        async function castVote(selectedPos) {
+            // Optional: Vibrate for tactile mobile feedback
+            if (navigator.vibrate) navigator.vibrate(50);
+
+            const winner = selectedPos === 'top' ? currentPair.top : currentPair.bottom;
+            const loser = selectedPos === 'top' ? currentPair.bottom : currentPair.top;
+
+            // Show loading state immediately to prevent double-clicking
+            document.getElementById('loading').style.display = 'flex';
+            document.getElementById('loading').innerText = "Registering Vote...";
+
+            // Call our secure backend function!
+            const { error } = await client.rpc('register_vote', {
+                winner_id: winner.id,
+                loser_id: loser.id
+            });
+
+            if (error) {
+                console.error("Vote failed:", error);
+                alert("Failed to submit vote.");
+            }
+
+            // Fetch fresh stats to ensure our next matchup uses the exact updated math
+            document.getElementById('loading').innerText = "Loading Next...";
+            await fetchSongs(); 
+        }
+
+        // --- 5. UI VIEWS ---
+        function toggleView() {
+            const arena = document.getElementById('arena');
+            const rankings = document.getElementById('rankings');
+            const btn = document.querySelector('.nav-btn');
+
+            if (arena.style.display !== 'none') {
+                arena.style.display = 'none';
+                rankings.style.display = 'block';
+                btn.innerText = "Back to Voting";
+                renderRankings();
+            } else {
+                arena.style.display = 'flex';
+                rankings.style.display = 'none';
+                btn.innerText = "View Rankings";
+            }
+        }
+
+        function renderRankings() {
+            const list = document.getElementById('rankings-list');
+            list.innerHTML = ''; // Clear current
+
+            // Sort by rating descending
+            const sortedSongs = [...allSongs].sort((a, b) => b.rating - a.rating);
+
+            sortedSongs.forEach((song, index) => {
+                const item = document.createElement('div');
+                item.className = 'rank-item';
+                item.innerHTML = `
+                    <div class="rank-number">#${index + 1}</div>
+                    <div class="rank-details">
+                        <div class="rank-title">${song.title}</div>
+                        <div class="rank-musical">${song.musical}</div>
+                    </div>
+                    <div class="rank-score">${Math.round(song.rating)}</div>
+                `;
+                list.appendChild(item);
+            });
+        }
+
+        // Start the app!
+        fetchSongs();
+    </script>
+</body>
+</html>
